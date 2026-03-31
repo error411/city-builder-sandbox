@@ -4,6 +4,8 @@ import { clearGameSave, loadGame, saveGame } from '../data/save'
 import type { Demand, SaveData, Tile, Tool } from '../data/types'
 import { createGrid } from '../map/createGrid'
 
+type SimulationSpeed = 1 | 2 | 4
+
 export class GameScene extends Phaser.Scene {
   private grid: Tile[][] = []
   private graphics!: Phaser.GameObjects.Graphics
@@ -20,13 +22,18 @@ export class GameScene extends Phaser.Scene {
     industrial: 50,
   }
 
+  private isPaused = false
+  private simulationSpeed: SimulationSpeed = 1
+  private simulationEvent: Phaser.Time.TimerEvent | null = null
+
   private moneyText!: Phaser.GameObjects.Text
   private popText!: Phaser.GameObjects.Text
   private jobsText!: Phaser.GameObjects.Text
   private happinessText!: Phaser.GameObjects.Text
   private toolText!: Phaser.GameObjects.Text
   private demandText!: Phaser.GameObjects.Text
-  private saveText!: Phaser.GameObjects.Text
+  private controlsText!: Phaser.GameObjects.Text
+  private statusText!: Phaser.GameObjects.Text
 
   private hoverTile: { x: number; y: number } | null = null
   private isPointerDown = false
@@ -44,6 +51,7 @@ export class GameScene extends Phaser.Scene {
     this.createUI()
     this.drawGrid()
     this.updateUI()
+    this.startSimulationTimer()
 
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       this.isPointerDown = true
@@ -73,30 +81,35 @@ export class GameScene extends Phaser.Scene {
 
     this.input.keyboard?.on('keydown-S', () => {
       this.persistGame()
-      this.flashSaveMessage('Saved')
+      this.flashStatusMessage('Saved')
     })
 
     this.input.keyboard?.on('keydown-L', () => {
       this.tryLoadSave()
       this.drawGrid()
       this.updateUI()
-      this.flashSaveMessage('Loaded')
+      this.flashStatusMessage('Loaded')
     })
 
     this.input.keyboard?.on('keydown-N', () => {
       this.resetGame()
-      this.flashSaveMessage('New Game')
+      this.flashStatusMessage('New Game')
     })
 
-    this.time.addEvent({
-      delay: 2000,
-      loop: true,
-      callback: () => {
-        this.simulate()
-        this.persistGame()
-        this.drawGrid()
-        this.updateUI()
-      },
+    this.input.keyboard?.on('keydown-SPACE', () => {
+      this.togglePause()
+    })
+
+    this.input.keyboard?.on('keydown-Q', () => {
+      this.setSimulationSpeed(1)
+    })
+
+    this.input.keyboard?.on('keydown-W', () => {
+      this.setSimulationSpeed(2)
+    })
+
+    this.input.keyboard?.on('keydown-E', () => {
+      this.setSimulationSpeed(4)
     })
   }
 
@@ -133,15 +146,70 @@ export class GameScene extends Phaser.Scene {
       fontSize: '18px',
     })
 
-    this.saveText = this.add.text(10, uiY + 52, '1-5 Tools | S Save | L Load | N New Game', {
-      color: '#cccccc',
-      fontSize: '14px',
-    })
+    this.controlsText = this.add.text(
+      10,
+      uiY + 52,
+      '1-5 Tools | S Save | L Load | N New | Space Pause | Q/W/E Speed',
+      {
+        color: '#cccccc',
+        fontSize: '14px',
+      },
+    )
 
-    this.add.text(470, uiY + 52, '1 Road  2 Res  3 Com  4 Ind  5 Bulldoze', {
+    this.statusText = this.add.text(540, uiY + 52, '', {
       color: '#cccccc',
       fontSize: '14px',
     })
+  }
+
+  private startSimulationTimer() {
+    if (this.simulationEvent) {
+      this.simulationEvent.remove(false)
+    }
+
+    this.simulationEvent = this.time.addEvent({
+      delay: this.getSimulationDelay(),
+      loop: true,
+      callback: () => {
+        if (this.isPaused) {
+          return
+        }
+
+        this.runSimulationTick()
+      },
+    })
+  }
+
+  private getSimulationDelay() {
+    if (this.simulationSpeed === 1) {
+      return 2000
+    }
+
+    if (this.simulationSpeed === 2) {
+      return 1000
+    }
+
+    return 500
+  }
+
+  private runSimulationTick() {
+    this.simulate()
+    this.persistGame()
+    this.drawGrid()
+    this.updateUI()
+  }
+
+  private setSimulationSpeed(speed: SimulationSpeed) {
+    this.simulationSpeed = speed
+    this.startSimulationTimer()
+    this.updateUI()
+    this.flashStatusMessage(`Speed ${speed}x`)
+  }
+
+  private togglePause() {
+    this.isPaused = !this.isPaused
+    this.updateUI()
+    this.flashStatusMessage(this.isPaused ? 'Paused' : 'Running')
   }
 
   private setTool(tool: Tool) {
@@ -295,14 +363,23 @@ export class GameScene extends Phaser.Scene {
 
     this.happiness = Math.max(
       20,
-      Math.min(100, 45 + Math.floor((jobBalance - 50) / 2) + commercialBonus + residentialSupport - industrialPenalty),
+      Math.min(
+        100,
+        45 +
+          Math.floor((jobBalance - 50) / 2) +
+          commercialBonus +
+          residentialSupport -
+          industrialPenalty,
+      ),
     )
   }
 
   private updateDemand() {
     const residentialBase = 50 + Math.floor((this.jobs - this.population) * 1.5)
-    const commercialBase = 40 + Math.floor(this.population * 0.8 - this.countDevelopedZone('commercial') * 6)
-    const industrialBase = 40 + Math.floor(this.population * 0.5 - this.countDevelopedZone('industrial') * 4)
+    const commercialBase =
+      40 + Math.floor(this.population * 0.8 - this.countDevelopedZone('commercial') * 6)
+    const industrialBase =
+      40 + Math.floor(this.population * 0.5 - this.countDevelopedZone('industrial') * 4)
 
     const happinessBonus = Math.floor((this.happiness - 50) / 2)
 
@@ -413,10 +490,13 @@ export class GameScene extends Phaser.Scene {
     this.popText.setText(`Population: ${this.population}`)
     this.jobsText.setText(`Jobs: ${this.jobs}`)
     this.happinessText.setText(`Happiness: ${this.happiness}`)
-    this.toolText.setText(`Current Tool: ${this.currentTool}`)
+    this.toolText.setText(`Tool: ${this.currentTool}`)
     this.demandText.setText(
       `Demand  R:${this.demand.residential}  C:${this.demand.commercial}  I:${this.demand.industrial}`,
     )
+
+    const pauseLabel = this.isPaused ? 'Paused' : 'Running'
+    this.statusText.setText(`${pauseLabel} | ${this.simulationSpeed}x`)
   }
 
   private getSaveData(): SaveData {
@@ -471,15 +551,19 @@ export class GameScene extends Phaser.Scene {
       commercial: 50,
       industrial: 50,
     }
+    this.isPaused = false
+    this.simulationSpeed = 1
+    this.startSimulationTimer()
     this.drawGrid()
     this.updateUI()
   }
 
-  private flashSaveMessage(message: string) {
-    this.saveText.setText(`${message} | 1-5 Tools | S Save | L Load | N New Game`)
+  private flashStatusMessage(message: string) {
+    const currentStatus = this.isPaused ? 'Paused' : 'Running'
+    this.statusText.setText(`${message} | ${currentStatus} | ${this.simulationSpeed}x`)
 
     this.time.delayedCall(1200, () => {
-      this.saveText.setText('1-5 Tools | S Save | L Load | N New Game')
+      this.updateUI()
     })
   }
 }
