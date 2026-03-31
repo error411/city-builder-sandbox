@@ -8,3 +8,18 @@ export type Tile = {
   zone: ZoneType
   developed: boolean
 }
+
+export type Demand = {
+  residential: number
+  commercial: number
+  industrial: number
+}
+
+export type SaveData = {
+  grid: Tile[][]
+  money: number
+  population: number
+  jobs: number
+  happiness: number
+  demand: Demand
+}

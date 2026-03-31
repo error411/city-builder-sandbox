@@ -1,22 +1,32 @@
 import Phaser from 'phaser'
-import { MAP_HEIGHT, MAP_WIDTH, TILE_SIZE, UI_HEIGHT } from '../data/constants'
-import type { Tile, Tool } from '../data/types'
+import { MAP_HEIGHT, MAP_WIDTH, TILE_SIZE } from '../data/constants'
+import { clearGameSave, loadGame, saveGame } from '../data/save'
+import type { Demand, SaveData, Tile, Tool } from '../data/types'
 import { createGrid } from '../map/createGrid'
 
 export class GameScene extends Phaser.Scene {
   private grid: Tile[][] = []
   private graphics!: Phaser.GameObjects.Graphics
   private currentTool: Tool = 'road'
+
   private money = 10000
   private population = 0
   private jobs = 0
   private happiness = 50
+
+  private demand: Demand = {
+    residential: 50,
+    commercial: 50,
+    industrial: 50,
+  }
 
   private moneyText!: Phaser.GameObjects.Text
   private popText!: Phaser.GameObjects.Text
   private jobsText!: Phaser.GameObjects.Text
   private happinessText!: Phaser.GameObjects.Text
   private toolText!: Phaser.GameObjects.Text
+  private demandText!: Phaser.GameObjects.Text
+  private saveText!: Phaser.GameObjects.Text
 
   private hoverTile: { x: number; y: number } | null = null
   private isPointerDown = false
@@ -27,10 +37,13 @@ export class GameScene extends Phaser.Scene {
 
   create() {
     this.grid = createGrid()
+    this.tryLoadSave()
+
     this.graphics = this.add.graphics()
 
     this.createUI()
     this.drawGrid()
+    this.updateUI()
 
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       this.isPointerDown = true
@@ -43,7 +56,6 @@ export class GameScene extends Phaser.Scene {
 
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
       const tile = this.getTileFromPointer(pointer)
-
       this.hoverTile = tile
 
       if (this.isPointerDown) {
@@ -59,11 +71,29 @@ export class GameScene extends Phaser.Scene {
     this.input.keyboard?.on('keydown-FOUR', () => this.setTool('industrial'))
     this.input.keyboard?.on('keydown-FIVE', () => this.setTool('bulldoze'))
 
+    this.input.keyboard?.on('keydown-S', () => {
+      this.persistGame()
+      this.flashSaveMessage('Saved')
+    })
+
+    this.input.keyboard?.on('keydown-L', () => {
+      this.tryLoadSave()
+      this.drawGrid()
+      this.updateUI()
+      this.flashSaveMessage('Loaded')
+    })
+
+    this.input.keyboard?.on('keydown-N', () => {
+      this.resetGame()
+      this.flashSaveMessage('New Game')
+    })
+
     this.time.addEvent({
       delay: 2000,
       loop: true,
       callback: () => {
         this.simulate()
+        this.persistGame()
         this.drawGrid()
         this.updateUI()
       },
@@ -93,17 +123,25 @@ export class GameScene extends Phaser.Scene {
       fontSize: '18px',
     })
 
-    this.toolText = this.add.text(10, uiY + 30, '', {
+    this.toolText = this.add.text(10, uiY + 28, '', {
       color: '#ffff88',
       fontSize: '18px',
     })
 
-    this.add.text(300, uiY + 30, '1 Road  2 Res  3 Com  4 Ind  5 Bulldoze', {
-      color: '#cccccc',
-      fontSize: '16px',
+    this.demandText = this.add.text(220, uiY + 28, '', {
+      color: '#aaddff',
+      fontSize: '18px',
     })
 
-    this.updateUI()
+    this.saveText = this.add.text(10, uiY + 52, '1-5 Tools | S Save | L Load | N New Game', {
+      color: '#cccccc',
+      fontSize: '14px',
+    })
+
+    this.add.text(470, uiY + 52, '1 Road  2 Res  3 Com  4 Ind  5 Bulldoze', {
+      color: '#cccccc',
+      fontSize: '14px',
+    })
   }
 
   private setTool(tool: Tool) {
@@ -129,8 +167,15 @@ export class GameScene extends Phaser.Scene {
       return
     }
 
-    this.applyTool(tile.x, tile.y)
+    const changed = this.applyTool(tile.x, tile.y)
+
+    if (!changed) {
+      this.drawGrid()
+      return
+    }
+
     this.simulate()
+    this.persistGame()
     this.drawGrid()
     this.updateUI()
   }
@@ -143,9 +188,10 @@ export class GameScene extends Phaser.Scene {
         tile.zone = 'empty'
         tile.developed = false
         this.money -= 2
+        return true
       }
 
-      return
+      return false
     }
 
     const costMap: Record<'road' | 'residential' | 'commercial' | 'industrial', number> = {
@@ -159,45 +205,79 @@ export class GameScene extends Phaser.Scene {
     const cost = costMap[newZone]
 
     if (tile.zone === newZone) {
-      return
+      return false
     }
 
     if (this.money < cost) {
-      return
+      return false
     }
 
     tile.zone = newZone
     tile.developed = false
     this.money -= cost
+
+    return true
   }
 
   private simulate() {
-    let population = 0
-    let jobs = 0
+    this.updateDemand()
 
     for (let y = 0; y < MAP_HEIGHT; y++) {
       for (let x = 0; x < MAP_WIDTH; x++) {
         const tile = this.grid[y][x]
 
-        if (
-          !tile.developed &&
-          (tile.zone === 'residential' ||
-            tile.zone === 'commercial' ||
-            tile.zone === 'industrial') &&
-          this.hasRoadAdjacent(x, y)
-        ) {
-          if (Math.random() < 0.35) {
-            tile.developed = true
-          }
+        if (tile.developed) {
+          continue
         }
+
+        if (
+          tile.zone !== 'residential' &&
+          tile.zone !== 'commercial' &&
+          tile.zone !== 'industrial'
+        ) {
+          continue
+        }
+
+        if (!this.hasRoadAdjacent(x, y)) {
+          continue
+        }
+
+        const growthChance = this.getGrowthChance(tile.zone)
+
+        if (Math.random() < growthChance) {
+          tile.developed = true
+        }
+      }
+    }
+
+    this.recalculateStats()
+
+    const income = Math.floor(this.population * 0.8 + this.jobs * 0.3)
+    this.money += income
+  }
+
+  private recalculateStats() {
+    let population = 0
+    let jobs = 0
+
+    let residentialCount = 0
+    let commercialCount = 0
+    let industrialCount = 0
+
+    for (let y = 0; y < MAP_HEIGHT; y++) {
+      for (let x = 0; x < MAP_WIDTH; x++) {
+        const tile = this.grid[y][x]
 
         if (tile.developed) {
           if (tile.zone === 'residential') {
             population += 5
+            residentialCount += 1
           } else if (tile.zone === 'commercial') {
             jobs += 8
+            commercialCount += 1
           } else if (tile.zone === 'industrial') {
             jobs += 12
+            industrialCount += 1
           }
         }
       }
@@ -207,12 +287,64 @@ export class GameScene extends Phaser.Scene {
     this.jobs = jobs
 
     const jobBalance =
-      this.population === 0 ? 0 : Math.min(100, Math.floor((this.jobs / this.population) * 100))
+      this.population === 0 ? 50 : Math.min(100, Math.floor((this.jobs / this.population) * 100))
 
-    this.happiness = Math.max(25, Math.min(100, 50 + Math.floor((jobBalance - 50) / 2)))
+    const industrialPenalty = Math.min(15, industrialCount * 2)
+    const commercialBonus = Math.min(10, commercialCount)
+    const residentialSupport = Math.min(10, residentialCount)
 
-    const income = Math.floor(this.population * 0.8 + this.jobs * 0.3)
-    this.money += income
+    this.happiness = Math.max(
+      20,
+      Math.min(100, 45 + Math.floor((jobBalance - 50) / 2) + commercialBonus + residentialSupport - industrialPenalty),
+    )
+  }
+
+  private updateDemand() {
+    const residentialBase = 50 + Math.floor((this.jobs - this.population) * 1.5)
+    const commercialBase = 40 + Math.floor(this.population * 0.8 - this.countDevelopedZone('commercial') * 6)
+    const industrialBase = 40 + Math.floor(this.population * 0.5 - this.countDevelopedZone('industrial') * 4)
+
+    const happinessBonus = Math.floor((this.happiness - 50) / 2)
+
+    this.demand = {
+      residential: this.clampDemand(residentialBase + happinessBonus),
+      commercial: this.clampDemand(commercialBase),
+      industrial: this.clampDemand(industrialBase - Math.floor(this.happiness / 10)),
+    }
+  }
+
+  private clampDemand(value: number) {
+    return Math.max(0, Math.min(100, value))
+  }
+
+  private countDevelopedZone(zone: 'commercial' | 'industrial') {
+    let count = 0
+
+    for (let y = 0; y < MAP_HEIGHT; y++) {
+      for (let x = 0; x < MAP_WIDTH; x++) {
+        const tile = this.grid[y][x]
+
+        if (tile.zone === zone && tile.developed) {
+          count += 1
+        }
+      }
+    }
+
+    return count
+  }
+
+  private getGrowthChance(zone: 'residential' | 'commercial' | 'industrial') {
+    const baseChance = 0.05
+
+    if (zone === 'residential') {
+      return baseChance + this.demand.residential / 200
+    }
+
+    if (zone === 'commercial') {
+      return baseChance + this.demand.commercial / 220
+    }
+
+    return baseChance + this.demand.industrial / 240
   }
 
   private hasRoadAdjacent(x: number, y: number) {
@@ -282,5 +414,72 @@ export class GameScene extends Phaser.Scene {
     this.jobsText.setText(`Jobs: ${this.jobs}`)
     this.happinessText.setText(`Happiness: ${this.happiness}`)
     this.toolText.setText(`Current Tool: ${this.currentTool}`)
+    this.demandText.setText(
+      `Demand  R:${this.demand.residential}  C:${this.demand.commercial}  I:${this.demand.industrial}`,
+    )
+  }
+
+  private getSaveData(): SaveData {
+    return {
+      grid: this.grid,
+      money: this.money,
+      population: this.population,
+      jobs: this.jobs,
+      happiness: this.happiness,
+      demand: this.demand,
+    }
+  }
+
+  private persistGame() {
+    saveGame(this.getSaveData())
+  }
+
+  private tryLoadSave() {
+    const save = loadGame()
+
+    if (!save) {
+      this.grid = createGrid()
+      this.money = 10000
+      this.population = 0
+      this.jobs = 0
+      this.happiness = 50
+      this.demand = {
+        residential: 50,
+        commercial: 50,
+        industrial: 50,
+      }
+      return
+    }
+
+    this.grid = save.grid
+    this.money = save.money
+    this.population = save.population
+    this.jobs = save.jobs
+    this.happiness = save.happiness
+    this.demand = save.demand
+  }
+
+  private resetGame() {
+    clearGameSave()
+    this.grid = createGrid()
+    this.money = 10000
+    this.population = 0
+    this.jobs = 0
+    this.happiness = 50
+    this.demand = {
+      residential: 50,
+      commercial: 50,
+      industrial: 50,
+    }
+    this.drawGrid()
+    this.updateUI()
+  }
+
+  private flashSaveMessage(message: string) {
+    this.saveText.setText(`${message} | 1-5 Tools | S Save | L Load | N New Game`)
+
+    this.time.delayedCall(1200, () => {
+      this.saveText.setText('1-5 Tools | S Save | L Load | N New Game')
+    })
   }
 }
